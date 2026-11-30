@@ -1,0 +1,18 @@
+version: 0.2
+
+env:
+  variables:
+    TF_VERSION: "1.17.2"
+
+phases:
+  install:
+    commands:
+      - curl -sSLo /tmp/tf.zip "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip"
+      - unzip -o /tmp/tf.zip -d /usr/local/bin
+      - terraform version
+  build:
+    commands:
+      - test -n "$TF_ENV"
+      - cd "infra/envs/$TF_ENV"
+      - terraform init -input=false
+      - terraform apply -input=false -auto-approve

@@ -1,0 +1,72 @@
+name: pr
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.17.2"
+  AWS_REGION: ap-south-1
+  PLAN_ROLE: arn:aws:iam::868054944287:role/cicd-sandbox-gh-plan
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest pyyaml
+      - name: build (compile check)
+        run: python -m compileall -q jobs lambdas
+      - run: pytest
+
+  plan:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, prod]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.PLAN_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: terraform plan
+        working-directory: infra/envs/${{ matrix.env }}
+        run: |
+          set -o pipefail
+          terraform init -input=false
+          terraform plan -input=false -lock=false -no-color | tee plan.txt
+      - name: comment plan on PR
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=infra/envs/${{ matrix.env }}/plan.txt
+          {
+            echo "### terraform plan: ${{ matrix.env }}"
+            echo '<details><summary>show</summary>'
+            echo
+            echo '```'
+            grep -E '^(Plan:|No changes)' "$f" || true
+            echo
+            tail -c 60000 "$f" 2>/dev/null || echo "plan failed, see the run log"
+            echo '```'
+            echo '</details>'
+          } > body.md
+          gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file body.md

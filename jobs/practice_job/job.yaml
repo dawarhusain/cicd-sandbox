@@ -1,0 +1,4 @@
+name: practice_job
+script: main.py
+schedule: "cron(0 3 * * ? *)"
+trigger_enabled: false
