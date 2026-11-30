@@ -19,6 +19,17 @@ variable "github_repo" {
   default = "cicd-sandbox"
 }
 
+# GitHub now puts immutable ids in the OIDC sub claim: repo:<owner>@<owner_id>/<repo>@<repo_id>:pull_request
+variable "github_owner_id" {
+  type    = string
+  default = "45353943"
+}
+
+variable "github_repo_id" {
+  type    = string
+  default = "1478348574"
+}
+
 variable "budget_email" {
   type = string
 }
@@ -114,7 +125,10 @@ resource "aws_iam_role" "gh_plan" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:${local.repo_full}:pull_request"
+          "token.actions.githubusercontent.com:sub" = [
+            "repo:${local.repo_full}:pull_request",
+            "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}:pull_request",
+          ]
         }
       }
     }]
