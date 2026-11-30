@@ -1,0 +1,14 @@
+.tools/
+.venv/
+.aws/
+.gh/
+.terraform/
+*.tfstate*
+*.zip
+__pycache__/
+.pytest_cache/
+.build/
+*.tfvars
+plan.txt
+body.md
+*.plan
