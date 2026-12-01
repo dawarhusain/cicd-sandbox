@@ -1,11 +1,11 @@
 name: practice_fn
 handler: lambda_function.handler
 runtime: python3.13
-memory: 128
-timeout: 10
+memory: 256
+timeout: 15
 layers: [dt_common]
 env_vars:
-  LOG_LEVEL: INFO
+  LOG_LEVEL: DEBUG
   GREETING: hello
 schedule: "cron(0 6 * * ? *)"
-schedule_enabled: false
+schedule_enabled: true
