@@ -63,6 +63,11 @@ resource "aws_s3_object" "config" {
   key         = local.config_key
   source      = var.config_file
   source_hash = local.config_hash
+
+  # New key first, then delete the old one, so a job running during apply never loses its file.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_s3_object" "wheel" {
@@ -71,6 +76,11 @@ resource "aws_s3_object" "wheel" {
   key         = "glue/${var.name}/lib/${each.value.hash}/${basename(each.value.file)}"
   source      = each.value.file
   source_hash = each.value.hash
+
+  # New key first, then delete the old one, so a job running during apply never loses its file.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # Content-hashed key: a script change gives a new key, so the plan shows both the new object and the job's script path change.
@@ -79,6 +89,11 @@ resource "aws_s3_object" "script" {
   key         = local.key
   source      = var.script_file
   source_hash = local.hash
+
+  # New key first, then delete the old one, so a job running during apply never loses its file.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_iam_role" "job" {
