@@ -9,3 +9,8 @@ env_vars:
   GREETING: hello
 schedule: "cron(0 6 * * ? *)"
 schedule_enabled: true
+
+envs:
+  prod:
+    env_vars:
+      LOG_LEVEL: INFO

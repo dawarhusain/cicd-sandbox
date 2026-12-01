@@ -10,18 +10,25 @@ variable "repo_root" {
 data "aws_caller_identity" "me" {}
 
 locals {
+  # Each unit yaml has shared settings at the top and an optional envs.<env> block.
+  # The env block wins; maps (arguments, env_vars) are merged key by key.
+  raw_jobs = { for f in fileset(var.repo_root, "jobs/*/job.yaml") : dirname(f) => yamldecode(file("${var.repo_root}/${f}")) }
+  raw_fns  = { for f in fileset(var.repo_root, "lambdas/*/fn.yaml") : dirname(f) => yamldecode(file("${var.repo_root}/${f}")) }
+
   jobs = {
-    for f in fileset(var.repo_root, "jobs/*/job.yaml") :
-    yamldecode(file("${var.repo_root}/${f}")).name => merge(
-      yamldecode(file("${var.repo_root}/${f}")),
-      { dir = "${var.repo_root}/${dirname(f)}" }
+    for d, y in local.raw_jobs : y.name => merge(
+      y,
+      try(y.envs[var.env], {}),
+      { arguments = merge(try(y.arguments, {}), try(y.envs[var.env].arguments, {})) },
+      { dir = "${var.repo_root}/${d}" }
     )
   }
   fns = {
-    for f in fileset(var.repo_root, "lambdas/*/fn.yaml") :
-    yamldecode(file("${var.repo_root}/${f}")).name => merge(
-      yamldecode(file("${var.repo_root}/${f}")),
-      { dir = "${var.repo_root}/${dirname(f)}" }
+    for d, y in local.raw_fns : y.name => merge(
+      y,
+      try(y.envs[var.env], {}),
+      { env_vars = merge(try(y.env_vars, {}), try(y.envs[var.env].env_vars, {})) },
+      { dir = "${var.repo_root}/${d}" }
     )
   }
 }
@@ -50,6 +57,7 @@ module "glue_job" {
   schedule        = each.value.schedule
   trigger_enabled = try(each.value.trigger_enabled, false)
   config_file     = try("${each.value.dir}/${each.value.config}", null)
+  s3_prefix       = try(each.value.s3_prefix, "glue/${each.key}")
   wheel_dirs      = [for w in try(each.value.wheels, []) : "${var.repo_root}/libs/${w}"]
   arguments       = try(each.value.arguments, {})
   type            = try(each.value.type, "pythonshell")
