@@ -1,2 +1,2 @@
 def banner(env):
-    return f"[{env}] dt_common v1"
+    return f"[{env}] dt_common v2"

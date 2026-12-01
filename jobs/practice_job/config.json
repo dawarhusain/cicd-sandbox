@@ -1,4 +1,4 @@
 {
   "source_table": "raw.events",
-  "batch_size": 100
+  "batch_size": 200
 }
