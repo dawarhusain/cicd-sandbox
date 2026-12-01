@@ -46,6 +46,23 @@ resource "aws_s3_bucket_public_access_block" "scripts" {
   restrict_public_buckets = true
 }
 
+# Released library wheels: every file in libs/<lib>/releases/ goes to libs/<lib>/<version>/<file>.
+# One object per version, shared by all jobs. Removed only when its file is deleted from git (explicit PR).
+locals {
+  releases = {
+    for f in fileset(var.repo_root, "libs/*/releases/*.whl") :
+    "${split("/", f)[1]}==${split("-", basename(f))[1]}" => "${var.repo_root}/${f}"
+  }
+}
+
+resource "aws_s3_object" "release" {
+  for_each    = local.releases
+  bucket      = aws_s3_bucket.scripts.id
+  key         = "libs/${split("==", each.key)[0]}/${split("==", each.key)[1]}/${basename(each.value)}"
+  source      = each.value
+  source_hash = filemd5(each.value)
+}
+
 module "glue_job" {
   source   = "../modules/glue_job"
   for_each = local.jobs
@@ -58,7 +75,11 @@ module "glue_job" {
   trigger_enabled = try(each.value.trigger_enabled, false)
   config_file     = try("${each.value.dir}/${each.value.config}", null)
   s3_prefix       = try(each.value.s3_prefix, "glue/${each.key}")
-  wheel_dirs      = [for w in try(each.value.wheels, []) : "${var.repo_root}/libs/${w}"]
+  wheel_dirs      = [for w in try(each.value.wheels, []) : "${var.repo_root}/libs/${w}" if !strcontains(w, "==")]
+  release_wheels  = [for w in try(each.value.wheels, []) : "s3://${aws_s3_bucket.scripts.id}/${aws_s3_object.release[w].key}" if strcontains(w, "==")]
+  wheel_arg       = try(each.value.wheel_arg, null)
+  max_retries     = try(each.value.max_retries, 0)
+  timeout_minutes = try(each.value.timeout_minutes, 5)
   arguments       = try(each.value.arguments, {})
   type            = try(each.value.type, "pythonshell")
   workers         = try(each.value.workers, 2)

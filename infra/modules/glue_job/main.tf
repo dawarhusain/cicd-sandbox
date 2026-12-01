@@ -45,6 +45,28 @@ variable "s3_prefix" {
   type = string
 }
 
+# Released, version-pinned wheels (full s3:// paths). Published once, never deleted by a job deploy.
+variable "release_wheels" {
+  type    = list(string)
+  default = []
+}
+
+# Which Glue argument carries the wheels: extra-py-files (default for python shell) or additional-python-modules (pip install).
+variable "wheel_arg" {
+  type    = string
+  default = null
+}
+
+variable "max_retries" {
+  type    = number
+  default = 0
+}
+
+variable "timeout_minutes" {
+  type    = number
+  default = 5
+}
+
 variable "config_file" {
   type    = string
   default = null
@@ -65,6 +87,7 @@ variable "arguments" {
 locals {
   full_name = "${var.env}_${var.name}"
   spark     = var.type == "glueetl"
+  wheel_arg = coalesce(var.wheel_arg, local.spark ? "additional-python-modules" : "extra-py-files")
   hash      = filemd5(var.script_file)
   key       = "${var.s3_prefix}/${local.hash}/${basename(var.script_file)}"
 
@@ -78,6 +101,10 @@ locals {
       file = "${d}/dist/${basename(d)}-${regex("version\\s*=\\s*\"([^\"]+)\"", file("${d}/pyproject.toml"))[0]}-py3-none-any.whl"
     }
   }
+}
+
+locals {
+  all_wheels = concat(var.release_wheels, [for k, o in aws_s3_object.wheel : "s3://${var.bucket}/${o.key}"])
 }
 
 resource "aws_s3_object" "config" {
@@ -144,7 +171,7 @@ resource "aws_iam_role_policy" "read_script" {
     Statement = [{
       Effect   = "Allow"
       Action   = "s3:GetObject"
-      Resource = "arn:aws:s3:::${var.bucket}/${var.s3_prefix}/*"
+      Resource = ["arn:aws:s3:::${var.bucket}/${var.s3_prefix}/*", "arn:aws:s3:::${var.bucket}/libs/*"]
     }]
   })
 }
@@ -159,13 +186,13 @@ resource "aws_glue_job" "this" {
   glue_version      = local.spark ? "5.0" : null
   worker_type       = local.spark ? "G.1X" : null
   number_of_workers = local.spark ? var.workers : null
-  max_retries       = 0
-  timeout           = 5
+  max_retries       = var.max_retries
+  timeout           = var.timeout_minutes
 
   default_arguments = merge(
     { for k, v in var.arguments : "--${k}" => v },
     var.config_file == null ? {} : { "--config_path" = "s3://${var.bucket}/${aws_s3_object.config[0].key}" },
-    length(local.wheels) == 0 ? {} : { (local.spark ? "--additional-python-modules" : "--extra-py-files") = join(",", [for k, o in aws_s3_object.wheel : "s3://${var.bucket}/${o.key}"]) },
+    length(local.all_wheels) == 0 ? {} : { "--${local.wheel_arg}" = join(",", local.all_wheels) },
   )
 
   command {
