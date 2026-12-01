@@ -230,8 +230,9 @@ data "aws_iam_policy_document" "apply" {
   }
 
   statement {
-    sid       = "GlueCreateOnlyWithOurTags"
-    actions   = ["glue:CreateJob", "glue:CreateTrigger", "glue:TagResource"]
+    sid = "GlueCreateOnlyWithOurTags"
+    # No glue:TagResource here: with only RequestTag checked, it would let us stamp our tags onto another team's untagged job and then own it.
+    actions   = ["glue:CreateJob", "glue:CreateTrigger"]
     resources = [format(local.arn, "glue", "job/*"), format(local.arn, "glue", "trigger/*")]
     dynamic "condition" {
       for_each = local.tag_request[each.key]
@@ -262,8 +263,9 @@ data "aws_iam_policy_document" "apply" {
   }
 
   statement {
-    sid       = "LambdaCreateOnlyWithOurTags"
-    actions   = ["lambda:CreateFunction", "lambda:TagResource"]
+    sid = "LambdaCreateOnlyWithOurTags"
+    # No lambda:TagResource here, same reason as Glue.
+    actions   = ["lambda:CreateFunction"]
     resources = [format(local.arn, "lambda", "function:*")]
     dynamic "condition" {
       for_each = local.tag_request[each.key]
