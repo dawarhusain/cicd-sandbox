@@ -1,3 +1,4 @@
+# Apply TF_ENV. If a saved plan artifact is attached (secondary input "plan"), apply exactly that plan.
 version: 0.2
 
 env:
@@ -15,4 +16,11 @@ phases:
       - test -n "$TF_ENV"
       - cd "infra/envs/$TF_ENV"
       - terraform init -input=false
-      - terraform apply -input=false -auto-approve
+      - |
+        if [ -n "${CODEBUILD_SRC_DIR_plan:-}" ]; then
+          echo "applying saved plan"
+          cp -R "$CODEBUILD_SRC_DIR_plan/." .
+          terraform apply -input=false tfplan
+        else
+          terraform apply -input=false -auto-approve
+        fi

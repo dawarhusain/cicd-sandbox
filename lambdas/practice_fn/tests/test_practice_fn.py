@@ -10,9 +10,9 @@ import lambda_function
 def test_handler_default():
     out = lambda_function.handler({}, None)
     assert out["statusCode"] == 200
-    assert json.loads(out["body"])["message"] == "hello world"
+    assert json.loads(out["body"])["message"] == "hello world!"
 
 
 def test_handler_name():
     out = lambda_function.handler({"name": "dawar"}, None)
-    assert json.loads(out["body"])["message"] == "hello dawar"
+    assert json.loads(out["body"])["message"] == "hello dawar!"
