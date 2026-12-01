@@ -6,7 +6,7 @@ def greet(name):
 
 
 def main(argv):
-    print(greet("glue"))
+    print(greet("glue v2"))
 
 
 if __name__ == "__main__":
