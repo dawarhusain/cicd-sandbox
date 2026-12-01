@@ -1,0 +1,31 @@
+# PlanProd: read-only plan of TF_ENV, saved as an artifact so ApplyProd applies exactly what was approved.
+version: 0.2
+
+env:
+  variables:
+    TF_VERSION: "1.17.2"
+  exported-variables:
+    - PLAN_SUMMARY
+
+phases:
+  install:
+    commands:
+      - curl -sSLo /tmp/tf.zip "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip"
+      - unzip -o /tmp/tf.zip -d /usr/local/bin
+  build:
+    commands:
+      - test -n "$TF_ENV"
+      - cd "infra/envs/$TF_ENV"
+      - terraform init -input=false
+      - terraform plan -input=false -lock=false -no-color -out=tfplan | tee plan.txt
+      - terraform show -json tfplan > plan.json
+      - python3 "$CODEBUILD_SRC_DIR/scripts/plan_summary.py" plan.json
+      - export PLAN_SUMMARY="$(grep -E '^(Plan:|No changes)' plan.txt | head -1)"
+      - echo "$PLAN_SUMMARY"
+
+artifacts:
+  base-directory: infra/envs/$TF_ENV
+  files:
+    - tfplan
+    - plan.txt
+    - .build/**/*
