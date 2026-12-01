@@ -52,6 +52,9 @@ module "glue_job" {
   config_file     = try("${each.value.dir}/${each.value.config}", null)
   wheel_dirs      = [for w in try(each.value.wheels, []) : "${var.repo_root}/libs/${w}"]
   arguments       = try(each.value.arguments, {})
+  type            = try(each.value.type, "pythonshell")
+  workers         = try(each.value.workers, 2)
+  connections     = try(each.value.connections, [])
 }
 
 module "lambda_fn" {

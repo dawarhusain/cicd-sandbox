@@ -23,6 +23,23 @@ variable "trigger_enabled" {
   default = false
 }
 
+# pythonshell (default) or glueetl (Spark).
+variable "type" {
+  type    = string
+  default = "pythonshell"
+}
+
+variable "workers" {
+  type    = number
+  default = 2
+}
+
+# Glue connections attached by name (may be owned by another team).
+variable "connections" {
+  type    = list(string)
+  default = []
+}
+
 variable "config_file" {
   type    = string
   default = null
@@ -42,6 +59,7 @@ variable "arguments" {
 
 locals {
   full_name = "${var.env}_${var.name}"
+  spark     = var.type == "glueetl"
   hash      = filemd5(var.script_file)
   key       = "glue/${var.name}/${local.hash}/${basename(var.script_file)}"
 
@@ -127,21 +145,27 @@ resource "aws_iam_role_policy" "read_script" {
 }
 
 resource "aws_glue_job" "this" {
-  name         = local.full_name
-  role_arn     = aws_iam_role.job.arn
-  max_capacity = 0.0625
-  max_retries  = 0
-  timeout      = 5
+  name        = local.full_name
+  role_arn    = aws_iam_role.job.arn
+  connections = var.connections
+
+  # Python shell: fractional DPU. Spark: Glue 5.0, smallest workers.
+  max_capacity      = local.spark ? null : 0.0625
+  glue_version      = local.spark ? "5.0" : null
+  worker_type       = local.spark ? "G.1X" : null
+  number_of_workers = local.spark ? var.workers : null
+  max_retries       = 0
+  timeout           = 5
 
   default_arguments = merge(
     { for k, v in var.arguments : "--${k}" => v },
     var.config_file == null ? {} : { "--config_path" = "s3://${var.bucket}/${aws_s3_object.config[0].key}" },
-    length(local.wheels) == 0 ? {} : { "--extra-py-files" = join(",", [for k, o in aws_s3_object.wheel : "s3://${var.bucket}/${o.key}"]) },
+    length(local.wheels) == 0 ? {} : { (local.spark ? "--additional-python-modules" : "--extra-py-files") = join(",", [for k, o in aws_s3_object.wheel : "s3://${var.bucket}/${o.key}"]) },
   )
 
   command {
-    name            = "pythonshell"
-    python_version  = "3.9"
+    name            = var.type
+    python_version  = local.spark ? "3" : "3.9"
     script_location = "s3://${var.bucket}/${aws_s3_object.script.key}"
   }
 }

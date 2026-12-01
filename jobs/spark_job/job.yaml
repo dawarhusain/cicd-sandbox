@@ -1,0 +1,11 @@
+name: spark_job
+type: glueetl
+script: spark_main.py
+schedule: "cron(0 5 * * ? *)"
+trigger_enabled: false
+workers: 2
+wheels: [dt_common]
+connections: [other_team_network]
+arguments:
+  enable-metrics: "true"
+  job-bookmark-option: job-bookmark-disable
