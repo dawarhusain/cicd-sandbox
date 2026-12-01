@@ -1,0 +1,5 @@
+name: practice_fn
+handler: lambda_function.handler
+runtime: python3.13
+memory: 128
+timeout: 10
