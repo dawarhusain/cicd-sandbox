@@ -2,7 +2,7 @@ import sys
 
 
 def greet(name):
-    return f"hi {name}"
+    return f"hello {name}"
 
 
 def main(argv):
