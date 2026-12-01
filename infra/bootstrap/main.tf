@@ -249,7 +249,7 @@ data "aws_iam_policy_document" "apply" {
     actions = [
       "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:PublishVersion",
       "lambda:DeleteFunction", "lambda:CreateAlias", "lambda:UpdateAlias", "lambda:DeleteAlias",
-      "lambda:TagResource", "lambda:UntagResource",
+      "lambda:TagResource", "lambda:UntagResource", "lambda:AddPermission", "lambda:RemovePermission",
     ]
     resources = [format(local.arn, "lambda", "function:*")]
     dynamic "condition" {
@@ -300,6 +300,23 @@ data "aws_iam_policy_document" "apply" {
         "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
       ]
     }
+  }
+
+  # Layers cannot be tagged: scope by name.
+  statement {
+    sid       = "OwnLambdaLayersByName"
+    actions   = ["lambda:PublishLayerVersion", "lambda:DeleteLayerVersion", "lambda:GetLayerVersion"]
+    resources = [format(local.arn, "lambda", "layer:${each.key}_*"), format(local.arn, "lambda", "layer:${each.key}_*:*")]
+  }
+
+  # EventBridge schedules for our Lambdas: scoped by name.
+  statement {
+    sid = "OwnScheduleRulesByName"
+    actions = [
+      "events:PutRule", "events:DeleteRule", "events:EnableRule", "events:DisableRule",
+      "events:PutTargets", "events:RemoveTargets", "events:TagResource", "events:UntagResource",
+    ]
+    resources = [format(local.arn, "events", "rule/${each.key}_*")]
   }
 
   statement {

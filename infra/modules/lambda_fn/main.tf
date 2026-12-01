@@ -28,6 +28,27 @@ variable "timeout" {
   default = 10
 }
 
+variable "env_vars" {
+  type    = map(string)
+  default = {}
+}
+
+variable "layer_arns" {
+  type    = list(string)
+  default = []
+}
+
+# EventBridge schedule, e.g. "cron(0 6 * * ? *)". null = no schedule.
+variable "schedule" {
+  type    = string
+  default = null
+}
+
+variable "schedule_enabled" {
+  type    = bool
+  default = false
+}
+
 locals {
   full_name = "${var.env}_${var.name}"
   py_files  = sort(fileset(var.src_dir, "*.py"))
@@ -81,6 +102,14 @@ resource "aws_lambda_function" "this" {
   filename         = data.archive_file.zip.output_path
   source_code_hash = local.code_hash
   publish          = true
+  layers           = var.layer_arns
+
+  dynamic "environment" {
+    for_each = length(var.env_vars) == 0 ? [] : [1]
+    content {
+      variables = var.env_vars
+    }
+  }
 
   depends_on = [aws_cloudwatch_log_group.fn, aws_iam_role_policy_attachment.basic]
 }
@@ -89,6 +118,30 @@ resource "aws_lambda_alias" "live" {
   name             = "live"
   function_name    = aws_lambda_function.this.function_name
   function_version = aws_lambda_function.this.version
+}
+
+resource "aws_cloudwatch_event_rule" "schedule" {
+  count               = var.schedule == null ? 0 : 1
+  name                = "${local.full_name}_schedule"
+  schedule_expression = var.schedule
+  state               = var.schedule_enabled ? "ENABLED" : "DISABLED"
+}
+
+# The rule calls the live alias, so a deploy moves the schedule to the new version too.
+resource "aws_cloudwatch_event_target" "schedule" {
+  count = var.schedule == null ? 0 : 1
+  rule  = aws_cloudwatch_event_rule.schedule[0].name
+  arn   = aws_lambda_alias.live.arn
+}
+
+resource "aws_lambda_permission" "schedule" {
+  count         = var.schedule == null ? 0 : 1
+  statement_id  = "eventbridge-schedule"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.this.function_name
+  qualifier     = aws_lambda_alias.live.name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.schedule[0].arn
 }
 
 output "function_name" {

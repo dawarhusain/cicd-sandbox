@@ -6,3 +6,4 @@ config: config.json
 wheels: [dt_common]
 arguments:
   LOG_LEVEL: DEBUG
+connections: [other_team_network]

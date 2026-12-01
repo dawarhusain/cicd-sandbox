@@ -57,6 +57,36 @@ module "glue_job" {
   connections     = try(each.value.connections, [])
 }
 
+# One Lambda layer per lib that any fn.yaml lists under layers:. Layout inside the zip: python/<pkg>/...
+locals {
+  layer_libs = toset(flatten([for f in local.fns : try(f.layers, [])]))
+  layer_src  = { for l in local.layer_libs : l => "${var.repo_root}/libs/${l}/src" }
+  # Hash of the lib source, not the zip, so rebuilding never shows a fake change.
+  layer_hash = { for l, d in local.layer_src : l => base64sha256(join("", [for f in sort(tolist(fileset(d, "**/*.py"))) : filesha256("${d}/${f}")])) }
+}
+
+data "archive_file" "layer" {
+  for_each    = local.layer_src
+  type        = "zip"
+  output_path = "${path.root}/.build/layer_${each.key}.zip"
+
+  dynamic "source" {
+    for_each = fileset(each.value, "**/*.py")
+    content {
+      content  = file("${each.value}/${source.value}")
+      filename = "python/${source.value}"
+    }
+  }
+}
+
+resource "aws_lambda_layer_version" "lib" {
+  for_each            = local.layer_src
+  layer_name          = "${var.env}_${each.key}"
+  filename            = data.archive_file.layer[each.key].output_path
+  source_code_hash    = local.layer_hash[each.key]
+  compatible_runtimes = ["python3.13"]
+}
+
 module "lambda_fn" {
   source   = "../modules/lambda_fn"
   for_each = local.fns
@@ -68,6 +98,11 @@ module "lambda_fn" {
   runtime = each.value.runtime
   memory  = try(each.value.memory, 128)
   timeout = try(each.value.timeout, 10)
+
+  env_vars         = try(each.value.env_vars, {})
+  layer_arns       = [for l in try(each.value.layers, []) : aws_lambda_layer_version.lib[l].arn]
+  schedule         = try(each.value.schedule, null)
+  schedule_enabled = try(each.value.schedule_enabled, false)
 }
 
 output "glue_jobs" {
