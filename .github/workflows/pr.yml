@@ -51,7 +51,8 @@ jobs:
         run: |
           set -o pipefail
           terraform init -input=false
-          terraform plan -input=false -lock=false -no-color | tee plan.txt
+          terraform plan -input=false -lock=false -no-color -out=plan.out | tee plan.txt
+          terraform show -json plan.out > plan.json
       - name: comment plan on PR
         if: success() || failure()
         env:
@@ -60,7 +61,11 @@ jobs:
           f=infra/envs/${{ matrix.env }}/plan.txt
           {
             echo "### terraform plan: ${{ matrix.env }}"
-            echo '<details><summary>show</summary>'
+            grep -E '^(Plan:|No changes)' "$f" || true
+            echo
+            python3 scripts/plan_summary.py "infra/envs/${{ matrix.env }}/plan.json" 2>/dev/null || echo "(summary unavailable)"
+            echo
+            echo '<details><summary>full plan</summary>'
             echo
             echo '```'
             grep -E '^(Plan:|No changes)' "$f" || true

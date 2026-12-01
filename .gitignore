@@ -12,3 +12,5 @@ __pycache__/
 plan.txt
 body.md
 *.plan
+plan.out
+plan.json
