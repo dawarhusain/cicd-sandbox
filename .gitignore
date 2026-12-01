@@ -14,3 +14,6 @@ body.md
 *.plan
 plan.out
 plan.json
+libs/*/dist/
+libs/*/build/
+libs/*/src/*.egg-info/

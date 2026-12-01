@@ -1,4 +1,8 @@
 name: practice_job
 script: main.py
-schedule: "cron(0 3 * * ? *)"
+schedule: "cron(0 4 * * ? *)"
 trigger_enabled: false
+config: config.json
+wheels: [dt_common]
+arguments:
+  LOG_LEVEL: INFO
