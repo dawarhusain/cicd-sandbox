@@ -27,6 +27,7 @@ provider "aws" {
     tags = {
       project = "cicd-sandbox"
       env     = "prod"
+      team    = "data-team"
     }
   }
 }
