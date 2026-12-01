@@ -31,6 +31,8 @@ flowchart LR
 | 5 | Console drift on trigger schedule | Changed dev trigger to `cron(01 04 * * ? *)` in console; next plan showed it reverting to `cron(0 4 * * ? *)`, and the next apply put it back. |
 | 6 | Teardown | Pending (user deferred). `scripts/cleanup.sh` is ready. |
 
+All change-detection rounds done: PRs #7, #8 (Glue), #9 (Spark + connection), #11 (Lambda env, layer, schedule, connection attach), #12 (change all of those, remove a unit).
+
 ## 3. Change detection: what shows up in a plan
 
 All verified with real plans (PRs #7 and #8) and applied through the pipeline.
@@ -46,12 +48,19 @@ All verified with real plans (PRs #7 and #8) and applied through the pipeline.
 | Trigger cron | `schedule:` in job.yaml | `schedule` change |
 | Trigger enable/disable | `trigger_enabled:` in job.yaml | `enabled = false -> true` |
 | Spark settings | `glue_version`, `worker_type`, `number_of_workers` are plain attributes | plain attribute diff |
-| Glue connection | `connections:` list in job.yaml, attached by name | list diff |
+| Glue connection | `connections:` list in job.yaml, attached by name | list diff; attach (PR #11) and detach (PR #12) both applied |
+| Lambda env vars | `env_vars:` map in fn.yaml | `"LOG_LEVEL" = "INFO" -> "DEBUG"`, new version, alias move |
+| Lambda memory / timeout | `memory:` / `timeout:` in fn.yaml | plain attribute diff, new version, alias move |
+| Lambda layer | `layers:` in fn.yaml; one layer per lib, zip layout `python/<pkg>`, keyed on lib source hash | layer version replaced, function `layers` changes; old version deleted |
+| Lambda schedule | EventBridge rule + target on the `live` alias + invoke permission; `schedule:` / `schedule_enabled:` in fn.yaml | `state = "DISABLED" -> "ENABLED"` |
+| Removing a unit | delete the `jobs/<name>/` folder | every resource of that unit destroyed (7 for a Glue job), nothing else touched |
 
 Findings:
 
 - **Hash the wheel's source, not the wheel file.** A rebuilt wheel can differ byte for byte (timestamps, build tool versions), so hashing the `.whl` would show a fake change on every build. The key is an md5 of `pyproject.toml` + `src/**/*.py`. Unchanged lib gave no diff across GitHub runners and CodeBuild.
 - **The wheel must be built everywhere Terraform runs**: PR plan, ApplyDev, PlanProd, ApplyProd. One script, `scripts/build_wheels.sh`, called from `pr.yml` and both buildspecs. Build backend is pinned (`setuptools==75.3.0`).
+- **Lambda layer import verified at runtime**: invoking `prod_practice_fn:live` returned `[lambda] dt_common v3` after the lib change, so one lib change moved both the Glue wheel and the Lambda layer in one PR.
+- **The schedule targets the `live` alias**, so a deploy moves the schedule to the new version with no extra change.
 - **Wheel import verified at runtime** for python shell: a manual run of `prod_practice_job` printed `[glue] dt_common v2`. Spark job was never run, so `--additional-python-modules` from S3 at runtime is **not verified**.
 - **`create_before_destroy` on content-hashed S3 objects.** Without it Terraform deletes the old file first, so a job running during the deploy could lose its script, config or wheel. Added in PR #8.
 - **Pin versions in `--additional-python-modules`.** An unpinned `pandas` installs whatever is latest at run time; the plan never shows that change. This is a rule, not something Terraform can catch.
@@ -60,6 +69,8 @@ Findings:
 - **Not verified:** whether `source_hash` notices someone overwriting the S3 object outside Terraform (it compares the local hash with state, probably not the remote file).
 
 ## 4. Prod gets exactly what was approved
+
+- **A PR's plan comment goes stale.** PR #12's prod comment said `5 to add, 3 to change, 8 to destroy` because it ran before PR #11 reached prod; at approval PlanProd showed the real `2 to add, 4 to change, 9 to destroy`. Trust the number at Approve, not the PR comment. (Fix if needed: require branches up to date before merge, which re-runs checks.)
 
 - PlanProd runs `terraform plan -out=tfplan`, exports `PLAN_SUMMARY` (the `Plan:` line), and saves `tfplan` plus `.build/` (Lambda zip) as an artifact.
 - The approval message uses `#{PlanProd.PLAN_SUMMARY}`. Verified it renders, for example `Prod plan: Plan: 2 to add, 2 to change, 2 to destroy.`
@@ -93,6 +104,9 @@ How it was tested: real calls as the real role, by starting the `cicd-sandbox-ap
 **The hole (fixed in PR #10):** `glue:TagResource` and `lambda:TagResource` were also listed in the "create with our tags" statements, which only check `aws:RequestTag`. So the role could stamp `team=data-team, env=dev` onto any untagged resource, after which the "change only our tagged" statement let it update or delete it. Fix: `TagResource` only on resources that already carry our tags. Verified that tagging at create time does not need `TagResource` for Glue jobs or Lambda, so creates still work.
 
 Other findings:
+
+- **A PR that needs new rights for the apply role must have its bootstrap change applied before merge.** PR #11 was merged first: Dev failed with AccessDenied on `lambda:PublishLayerVersion` and `events:PutRule`, after the Glue part had already applied (partial apply). Fix: apply bootstrap, then `aws codepipeline retry-stage-execution --retry-mode FAILED_ACTIONS`. Prod was never touched because Dev stops the run.
+- **Lambda layers and EventBridge rules are scoped by name** (`dev_*`, `prod_*`), like IAM roles. Invoke permission (`lambda:AddPermission`) is scoped to our tagged functions.
 
 - **Attaching another team's connection by name needs no connection permissions.** Our Spark job attached the untagged `other_team_network` with zero `glue:*Connection` actions in the role.
 - **Name-prefix scoping is weaker than tags.** Another team's IAM role named `dev_something` is reachable by apply-dev. At work, existing jobs and roles cannot be renamed, so tags are the real wall; prefixes only help for new resources.
