@@ -140,73 +140,236 @@ resource "aws_iam_role_policy_attachment" "gh_plan_ro" {
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
-# ---------- CodeBuild: the only write role ----------
+# ---------- CodeBuild: per-env apply roles (the only writers) + read-only PlanProd ----------
+locals {
+  envs = toset(["dev", "prod"])
+  arn  = "arn:aws:%s:${local.region}:${local.account}:%s"
+
+  # Tag wall: existing resources must carry both tags; new ones must be created with them.
+  tag_match = { for e in local.envs : e => {
+    "aws:ResourceTag/team" = "data-team"
+    "aws:ResourceTag/env"  = e
+  } }
+  tag_request = { for e in local.envs : e => {
+    "aws:RequestTag/team" = "data-team"
+    "aws:RequestTag/env"  = e
+  } }
+}
+
 resource "aws_cloudwatch_log_group" "codebuild" {
-  name              = "/aws/codebuild/cicd-sandbox-apply"
+  for_each          = toset(["apply-dev", "apply-prod", "plan-prod"])
+  name              = "/aws/codebuild/cicd-sandbox-${each.key}"
   retention_in_days = 3
 }
 
-resource "aws_iam_role" "codebuild" {
-  name = "cicd-sandbox-codebuild-apply"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "codebuild.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-    }]
-  })
+data "aws_iam_policy_document" "codebuild_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["codebuild.amazonaws.com"]
+    }
+  }
 }
 
-resource "aws_iam_role_policy" "codebuild" {
-  name = "apply"
-  role = aws_iam_role.codebuild.id
+resource "aws_iam_role" "apply" {
+  for_each           = local.envs
+  name               = "cicd-sandbox-apply-${each.key}"
+  assume_role_policy = data.aws_iam_policy_document.codebuild_trust.json
+}
+
+# Reads stay broad: Terraform refreshes everything before it writes, and many list calls cannot be scoped.
+resource "aws_iam_role_policy_attachment" "apply_read" {
+  for_each   = local.envs
+  role       = aws_iam_role.apply[each.key].name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+data "aws_iam_policy_document" "apply" {
+  for_each = local.envs
+
+  statement {
+    sid       = "OwnBuildLogs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.codebuild["apply-${each.key}"].arn}:*"]
+  }
+
+  statement {
+    sid       = "PipelineArtifactsRead"
+    actions   = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/*"]
+  }
+
+  statement {
+    sid       = "OwnStateOnly"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.state.arn}/${each.key}/*"]
+  }
+
+  statement {
+    sid       = "OwnScriptsBucket"
+    actions   = ["s3:*"]
+    resources = ["arn:aws:s3:::cicd-sandbox-${each.key}-scripts-${local.account}", "arn:aws:s3:::cicd-sandbox-${each.key}-scripts-${local.account}/*"]
+  }
+
+  statement {
+    sid = "GlueChangeOnlyOurTagged"
+    actions = [
+      "glue:UpdateJob", "glue:DeleteJob", "glue:UpdateTrigger", "glue:DeleteTrigger",
+      "glue:StartTrigger", "glue:StopTrigger", "glue:TagResource", "glue:UntagResource",
+    ]
+    resources = [format(local.arn, "glue", "job/*"), format(local.arn, "glue", "trigger/*")]
+    dynamic "condition" {
+      for_each = local.tag_match[each.key]
+      content {
+        test     = "StringEquals"
+        variable = condition.key
+        values   = [condition.value]
+      }
+    }
+  }
+
+  statement {
+    sid       = "GlueCreateOnlyWithOurTags"
+    actions   = ["glue:CreateJob", "glue:CreateTrigger", "glue:TagResource"]
+    resources = [format(local.arn, "glue", "job/*"), format(local.arn, "glue", "trigger/*")]
+    dynamic "condition" {
+      for_each = local.tag_request[each.key]
+      content {
+        test     = "StringEquals"
+        variable = condition.key
+        values   = [condition.value]
+      }
+    }
+  }
+
+  statement {
+    sid = "LambdaChangeOnlyOurTagged"
+    actions = [
+      "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:PublishVersion",
+      "lambda:DeleteFunction", "lambda:CreateAlias", "lambda:UpdateAlias", "lambda:DeleteAlias",
+      "lambda:TagResource", "lambda:UntagResource",
+    ]
+    resources = [format(local.arn, "lambda", "function:*")]
+    dynamic "condition" {
+      for_each = local.tag_match[each.key]
+      content {
+        test     = "StringEquals"
+        variable = condition.key
+        values   = [condition.value]
+      }
+    }
+  }
+
+  statement {
+    sid       = "LambdaCreateOnlyWithOurTags"
+    actions   = ["lambda:CreateFunction", "lambda:TagResource"]
+    resources = [format(local.arn, "lambda", "function:*")]
+    dynamic "condition" {
+      for_each = local.tag_request[each.key]
+      content {
+        test     = "StringEquals"
+        variable = condition.key
+        values   = [condition.value]
+      }
+    }
+  }
+
+  # New resources we create ourselves: scoped by name.
+  statement {
+    sid = "OwnServiceRolesByName"
+    actions = [
+      "iam:CreateRole", "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
+      "iam:TagRole", "iam:UntagRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy",
+      "iam:DetachRolePolicy", "iam:ListInstanceProfilesForRole",
+    ]
+    resources = ["arn:aws:iam::${local.account}:role/${each.key}_*"]
+  }
+
+  statement {
+    sid       = "AttachOnlyServicePolicies"
+    actions   = ["iam:AttachRolePolicy"]
+    resources = ["arn:aws:iam::${local.account}:role/${each.key}_*"]
+    condition {
+      test     = "ArnEquals"
+      variable = "iam:PolicyARN"
+      values = [
+        "arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole",
+        "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
+      ]
+    }
+  }
+
+  statement {
+    sid       = "PassOwnRolesToGlueLambdaOnly"
+    actions   = ["iam:PassRole"]
+    resources = ["arn:aws:iam::${local.account}:role/${each.key}_*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["glue.amazonaws.com", "lambda.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid = "OwnLambdaLogGroupsByName"
+    actions = [
+      "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy",
+      "logs:TagResource", "logs:UntagResource", "logs:TagLogGroup", "logs:UntagLogGroup",
+    ]
+    resources = [format(local.arn, "logs", "log-group:/aws/lambda/${each.key}_*")]
+  }
+}
+
+resource "aws_iam_role_policy" "apply" {
+  for_each = local.envs
+  name     = "apply"
+  role     = aws_iam_role.apply[each.key].id
+  policy   = data.aws_iam_policy_document.apply[each.key].json
+}
+
+resource "aws_iam_role" "plan_prod" {
+  name               = "cicd-sandbox-plan-prod"
+  assume_role_policy = data.aws_iam_policy_document.codebuild_trust.json
+}
+
+resource "aws_iam_role_policy_attachment" "plan_prod_read" {
+  role       = aws_iam_role.plan_prod.name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+resource "aws_iam_role_policy" "plan_prod" {
+  name = "plan"
+  role = aws_iam_role.plan_prod.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "OwnLogs"
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.codebuild.arn}:*"
+        Resource = "${aws_cloudwatch_log_group.codebuild["plan-prod"].arn}:*"
       },
       {
-        Sid      = "ProjectBuckets"
         Effect   = "Allow"
-        Action   = "s3:*"
-        Resource = ["arn:aws:s3:::cicd-sandbox-*", "arn:aws:s3:::cicd-sandbox-*/*"]
-      },
-      {
-        Sid      = "ReadAll"
-        Effect   = "Allow"
-        Action   = ["s3:ListAllMyBuckets", "iam:GetPolicy", "iam:GetPolicyVersion"]
-        Resource = "*"
-      },
-      {
-        Sid      = "GlueLambdaLogs"
-        Effect   = "Allow"
-        Action   = ["glue:*", "lambda:*", "logs:*"]
-        Resource = "*"
-      },
-      {
-        Sid    = "EnvRolesOnly"
-        Effect = "Allow"
-        Action = [
-          "iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:UpdateRole",
-          "iam:TagRole", "iam:UntagRole", "iam:ListRoleTags", "iam:UpdateAssumeRolePolicy",
-          "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:ListAttachedRolePolicies",
-          "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:GetRolePolicy", "iam:ListRolePolicies",
-          "iam:ListInstanceProfilesForRole", "iam:PassRole",
-        ]
-        Resource = local.env_roles
+        Action   = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]
+        Resource = "${aws_s3_bucket.artifacts.arn}/*"
       },
     ]
   })
 }
 
-resource "aws_codebuild_project" "apply" {
-  name          = "cicd-sandbox-apply"
-  service_role  = aws_iam_role.codebuild.arn
+locals {
+  codebuild_projects = {
+    "apply-dev"  = { role = aws_iam_role.apply["dev"].arn, buildspec = "buildspec_apply.yml", env = "dev" }
+    "apply-prod" = { role = aws_iam_role.apply["prod"].arn, buildspec = "buildspec_apply.yml", env = "prod" }
+    "plan-prod"  = { role = aws_iam_role.plan_prod.arn, buildspec = "buildspec_plan.yml", env = "prod" }
+  }
+}
+
+resource "aws_codebuild_project" "this" {
+  for_each      = local.codebuild_projects
+  name          = "cicd-sandbox-${each.key}"
+  service_role  = each.value.role
   build_timeout = 20
 
   artifacts {
@@ -215,18 +378,23 @@ resource "aws_codebuild_project" "apply" {
 
   source {
     type      = "CODEPIPELINE"
-    buildspec = "buildspec_apply.yml"
+    buildspec = each.value.buildspec
   }
 
   environment {
     compute_type = "BUILD_GENERAL1_SMALL"
     image        = "aws/codebuild/amazonlinux-x86_64-standard:5.0"
     type         = "LINUX_CONTAINER"
+
+    environment_variable {
+      name  = "TF_ENV"
+      value = each.value.env
+    }
   }
 
   logs_config {
     cloudwatch_logs {
-      group_name = aws_cloudwatch_log_group.codebuild.name
+      group_name = aws_cloudwatch_log_group.codebuild[each.key].name
     }
   }
 }
@@ -264,7 +432,7 @@ resource "aws_iam_role_policy" "pipeline" {
       {
         Effect   = "Allow"
         Action   = ["codebuild:StartBuild", "codebuild:BatchGetBuilds"]
-        Resource = aws_codebuild_project.apply.arn
+        Resource = [for p in aws_codebuild_project.this : p.arn]
       },
       {
         Effect   = "Allow"
@@ -312,8 +480,24 @@ resource "aws_codepipeline" "main" {
       version         = "1"
       input_artifacts = ["src"]
       configuration = {
-        ProjectName          = aws_codebuild_project.apply.name
-        EnvironmentVariables = jsonencode([{ name = "TF_ENV", value = "dev", type = "PLAINTEXT" }])
+        ProjectName = aws_codebuild_project.this["apply-dev"].name
+      }
+    }
+  }
+
+  stage {
+    name = "PlanProd"
+    action {
+      name             = "PlanProd"
+      category         = "Build"
+      owner            = "AWS"
+      provider         = "CodeBuild"
+      version          = "1"
+      namespace        = "PlanProd"
+      input_artifacts  = ["src"]
+      output_artifacts = ["plan"]
+      configuration = {
+        ProjectName = aws_codebuild_project.this["plan-prod"].name
       }
     }
   }
@@ -326,6 +510,10 @@ resource "aws_codepipeline" "main" {
       owner    = "AWS"
       provider = "Manual"
       version  = "1"
+      configuration = {
+        CustomData         = "Prod plan: #{PlanProd.PLAN_SUMMARY} | Full plan: PlanProd build log (link below)."
+        ExternalEntityLink = "https://${local.region}.console.aws.amazon.com/codesuite/codebuild/projects/cicd-sandbox-plan-prod/history?region=${local.region}"
+      }
     }
   }
 
@@ -337,10 +525,10 @@ resource "aws_codepipeline" "main" {
       owner           = "AWS"
       provider        = "CodeBuild"
       version         = "1"
-      input_artifacts = ["src"]
+      input_artifacts = ["src", "plan"]
       configuration = {
-        ProjectName          = aws_codebuild_project.apply.name
-        EnvironmentVariables = jsonencode([{ name = "TF_ENV", value = "prod", type = "PLAINTEXT" }])
+        ProjectName   = aws_codebuild_project.this["apply-prod"].name
+        PrimarySource = "src"
       }
     }
   }
