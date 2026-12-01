@@ -2,7 +2,17 @@ name: practice_job
 script: main.py
 schedule: "cron(0 4 * * ? *)"
 trigger_enabled: true
-config: config.json
 wheels: [dt_common]
 arguments:
   LOG_LEVEL: DEBUG
+
+# Per-env values. Anything here overrides the shared settings above for that env only.
+envs:
+  dev:
+    config: config.dev.json
+    s3_prefix: glue/practice_job
+  prod:
+    config: config.prod.json
+    s3_prefix: glue/practice_job
+    arguments:
+      LOG_LEVEL: INFO

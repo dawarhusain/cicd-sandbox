@@ -40,6 +40,11 @@ variable "connections" {
   default = []
 }
 
+# Where this job's files go in the env bucket. Default glue/<job name>.
+variable "s3_prefix" {
+  type = string
+}
+
 variable "config_file" {
   type    = string
   default = null
@@ -61,10 +66,10 @@ locals {
   full_name = "${var.env}_${var.name}"
   spark     = var.type == "glueetl"
   hash      = filemd5(var.script_file)
-  key       = "glue/${var.name}/${local.hash}/${basename(var.script_file)}"
+  key       = "${var.s3_prefix}/${local.hash}/${basename(var.script_file)}"
 
   config_hash = var.config_file == null ? null : filemd5(var.config_file)
-  config_key  = var.config_file == null ? null : "glue/${var.name}/config/${local.config_hash}/${basename(var.config_file)}"
+  config_key  = var.config_file == null ? null : "${var.s3_prefix}/config/${local.config_hash}/${basename(var.config_file)}"
 
   # Hash the lib SOURCE (pyproject + src), not the built wheel: wheel bytes can differ per build.
   wheels = {
@@ -91,7 +96,7 @@ resource "aws_s3_object" "config" {
 resource "aws_s3_object" "wheel" {
   for_each    = local.wheels
   bucket      = var.bucket
-  key         = "glue/${var.name}/lib/${each.value.hash}/${basename(each.value.file)}"
+  key         = "${var.s3_prefix}/lib/${each.value.hash}/${basename(each.value.file)}"
   source      = each.value.file
   source_hash = each.value.hash
 
@@ -139,7 +144,7 @@ resource "aws_iam_role_policy" "read_script" {
     Statement = [{
       Effect   = "Allow"
       Action   = "s3:GetObject"
-      Resource = "arn:aws:s3:::${var.bucket}/glue/${var.name}/*"
+      Resource = "arn:aws:s3:::${var.bucket}/${var.s3_prefix}/*"
     }]
   })
 }
