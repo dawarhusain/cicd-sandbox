@@ -22,7 +22,9 @@ jobs:
           python-version: "3.13"
       - run: pip install pytest pyyaml
       - name: build (compile check)
-        run: python -m compileall -q jobs lambdas
+        run: |
+          python -m compileall -q jobs lambdas libs
+          bash scripts/build_wheels.sh
       - run: pytest
 
   plan:
@@ -42,6 +44,10 @@ jobs:
         with:
           role-to-assume: ${{ env.PLAN_ROLE }}
           aws-region: ${{ env.AWS_REGION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: bash scripts/build_wheels.sh
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}

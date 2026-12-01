@@ -23,10 +23,54 @@ variable "trigger_enabled" {
   default = false
 }
 
+variable "config_file" {
+  type    = string
+  default = null
+}
+
+# Lib folders (each has pyproject.toml, src/, and dist/*.whl after scripts/build_wheels.sh).
+variable "wheel_dirs" {
+  type    = list(string)
+  default = []
+}
+
+# Plain job arguments, passed to Glue as --KEY value.
+variable "arguments" {
+  type    = map(string)
+  default = {}
+}
+
 locals {
   full_name = "${var.env}_${var.name}"
   hash      = filemd5(var.script_file)
   key       = "glue/${var.name}/${local.hash}/${basename(var.script_file)}"
+
+  config_hash = var.config_file == null ? null : filemd5(var.config_file)
+  config_key  = var.config_file == null ? null : "glue/${var.name}/config/${local.config_hash}/${basename(var.config_file)}"
+
+  # Hash the lib SOURCE (pyproject + src), not the built wheel: wheel bytes can differ per build.
+  wheels = {
+    for d in var.wheel_dirs : basename(d) => {
+      hash = md5(join("", [for f in sort(concat(["pyproject.toml"], tolist(fileset(d, "src/**/*.py")))) : filemd5("${d}/${f}")]))
+      file = "${d}/dist/${basename(d)}-${regex("version\\s*=\\s*\"([^\"]+)\"", file("${d}/pyproject.toml"))[0]}-py3-none-any.whl"
+    }
+  }
+}
+
+resource "aws_s3_object" "config" {
+  count       = var.config_file == null ? 0 : 1
+  bucket      = var.bucket
+  key         = local.config_key
+  source      = var.config_file
+  source_hash = local.config_hash
+}
+
+resource "aws_s3_object" "wheel" {
+  for_each    = local.wheels
+  bucket      = var.bucket
+  key         = "glue/${var.name}/lib/${each.value.hash}/${basename(each.value.file)}"
+  source      = each.value.file
+  source_hash = each.value.hash
 }
 
 # Content-hashed key: a script change gives a new key, so the plan shows both the new object and the job's script path change.
@@ -73,6 +117,12 @@ resource "aws_glue_job" "this" {
   max_capacity = 0.0625
   max_retries  = 0
   timeout      = 5
+
+  default_arguments = merge(
+    { for k, v in var.arguments : "--${k}" => v },
+    var.config_file == null ? {} : { "--config_path" = "s3://${var.bucket}/${aws_s3_object.config[0].key}" },
+    length(local.wheels) == 0 ? {} : { "--extra-py-files" = join(",", [for k, o in aws_s3_object.wheel : "s3://${var.bucket}/${o.key}"]) },
+  )
 
   command {
     name            = "pythonshell"

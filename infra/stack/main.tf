@@ -49,6 +49,9 @@ module "glue_job" {
   bucket          = aws_s3_bucket.scripts.id
   schedule        = each.value.schedule
   trigger_enabled = try(each.value.trigger_enabled, false)
+  config_file     = try("${each.value.dir}/${each.value.config}", null)
+  wheel_dirs      = [for w in try(each.value.wheels, []) : "${var.repo_root}/libs/${w}"]
+  arguments       = try(each.value.arguments, {})
 }
 
 module "lambda_fn" {
