@@ -1,6 +1,13 @@
-# Applied once by hand with the local admin profile. Local state (gitignored).
+# Applied by hand with the local admin profile. State in S3 (own key; the apply roles can only write dev/* and prod/*).
 terraform {
   required_version = ">= 1.10"
+
+  backend "s3" {
+    bucket       = "cicd-sandbox-tfstate-868054944287"
+    key          = "bootstrap/terraform.tfstate"
+    region       = "ap-south-1"
+    use_lockfile = true
+  }
 
   required_providers {
     aws = {
