@@ -3,7 +3,7 @@ name: race_job
 script: race_main.py
 schedule: "cron(0 5 * * ? *)"
 trigger_enabled: false
-wheels: [dt_common==0.1.0]
+wheels: [dt_common==0.2.0]
 wheel_arg: additional-python-modules
 max_retries: 1
 timeout_minutes: 15
