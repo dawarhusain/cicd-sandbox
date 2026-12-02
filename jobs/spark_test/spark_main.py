@@ -8,7 +8,7 @@ import json
 import sys
 import time
 
-SCRIPT_VERSION = "spark script v1"
+SCRIPT_VERSION = "spark script v2"
 
 
 def read_s3_json(path):
