@@ -104,45 +104,51 @@ locals {
 }
 
 locals {
-  all_wheels = concat(var.release_wheels, [for k, o in aws_s3_object.wheel : "s3://${var.bucket}/${o.key}"])
+  # Every per-job file this job needs, keyed by role. Each goes to a content-hashed path.
+  uploads = merge(
+    { script = { key = local.key, file = var.script_file } },
+    var.config_file == null ? {} : { config = { key = local.config_key, file = var.config_file } },
+    { for k, w in local.wheels : "wheel_${k}" => { key = "${var.s3_prefix}/lib/${w.hash}/${basename(w.file)}", file = w.file } },
+  )
 }
 
-resource "aws_s3_object" "config" {
-  count       = var.config_file == null ? 0 : 1
-  bucket      = var.bucket
-  key         = local.config_key
-  source      = var.config_file
-  source_hash = local.config_hash
+# Upload only, never delete. Terraform tracks this upload step, not the S3 object, so a new hash
+# replaces the step (new file uploaded) and the old file stays. A run or retry that started on the
+# old paths always finds its files. Old files are cleaned up separately, never at deploy time.
+# The object is tagged with the commit that produced it.
+resource "terraform_data" "upload" {
+  for_each         = local.uploads
+  triggers_replace = [each.value.key]
+  input            = each.value.key
 
-  # New key first, then delete the old one, so a job running during apply never loses its file.
-  lifecycle {
-    create_before_destroy = true
+  provisioner "local-exec" {
+    command = "aws s3api put-object --bucket '${var.bucket}' --key '${each.value.key}' --body '${each.value.file}' --tagging \"commit=$${CODEBUILD_RESOLVED_SOURCE_VERSION:-unknown}\" >/dev/null"
   }
 }
 
-resource "aws_s3_object" "wheel" {
-  for_each    = local.wheels
-  bucket      = var.bucket
-  key         = "${var.s3_prefix}/lib/${each.value.hash}/${basename(each.value.file)}"
-  source      = each.value.file
-  source_hash = each.value.hash
+locals {
+  all_wheels = concat(var.release_wheels, [for k, w in local.wheels : "s3://${var.bucket}/${local.uploads["wheel_${k}"].key}"])
+}
 
-  # New key first, then delete the old one, so a job running during apply never loses its file.
+# Old S3 object resources: forget them without deleting the files (they are still in use).
+removed {
+  from = aws_s3_object.script
   lifecycle {
-    create_before_destroy = true
+    destroy = false
   }
 }
 
-# Content-hashed key: a script change gives a new key, so the plan shows both the new object and the job's script path change.
-resource "aws_s3_object" "script" {
-  bucket      = var.bucket
-  key         = local.key
-  source      = var.script_file
-  source_hash = local.hash
-
-  # New key first, then delete the old one, so a job running during apply never loses its file.
+removed {
+  from = aws_s3_object.config
   lifecycle {
-    create_before_destroy = true
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_s3_object.wheel
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -177,6 +183,9 @@ resource "aws_iam_role_policy" "read_script" {
 }
 
 resource "aws_glue_job" "this" {
+  # Paths are computed from the hashes (so the plan shows them); this makes Terraform finish every upload before it updates the job.
+  depends_on = [terraform_data.upload]
+
   name        = local.full_name
   role_arn    = aws_iam_role.job.arn
   connections = var.connections
@@ -191,14 +200,14 @@ resource "aws_glue_job" "this" {
 
   default_arguments = merge(
     { for k, v in var.arguments : "--${k}" => v },
-    var.config_file == null ? {} : { "--config_path" = "s3://${var.bucket}/${aws_s3_object.config[0].key}" },
+    var.config_file == null ? {} : { "--config_path" = "s3://${var.bucket}/${local.config_key}" },
     length(local.all_wheels) == 0 ? {} : { "--${local.wheel_arg}" = join(",", local.all_wheels) },
   )
 
   command {
     name            = var.type
     python_version  = local.spark ? "3" : "3.9"
-    script_location = "s3://${var.bucket}/${aws_s3_object.script.key}"
+    script_location = "s3://${var.bucket}/${local.key}"
   }
 }
 
