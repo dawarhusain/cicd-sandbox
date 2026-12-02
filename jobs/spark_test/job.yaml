@@ -1,0 +1,21 @@
+# Spark test job: bookmarks across a deploy (T1), wheel via --additional-python-modules (T2), run + retry during a deploy (T3).
+name: spark_test
+script: spark_main.py
+type: glueetl
+workers: 2
+schedule: "cron(0 5 * * ? *)"
+trigger_enabled: false
+wheels: [dt_common==0.1.0]
+wheel_arg: additional-python-modules
+max_retries: 1
+timeout_minutes: 15
+arguments:
+  job-bookmark-option: job-bookmark-enable
+  READ_INPUT: "true"
+  SLEEP_SECONDS: "0"
+
+envs:
+  dev:
+    config: config.dev.json
+  prod:
+    config: config.prod.json

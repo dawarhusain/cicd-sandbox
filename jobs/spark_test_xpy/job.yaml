@@ -1,0 +1,19 @@
+# Same Spark script, lib wheel via --extra-py-files instead (T2). Does not read input.
+name: spark_test_xpy
+script: ../spark_test/spark_main.py
+type: glueetl
+workers: 2
+schedule: "cron(0 5 * * ? *)"
+trigger_enabled: false
+wheels: [dt_common==0.1.0]
+wheel_arg: extra-py-files
+timeout_minutes: 10
+arguments:
+  READ_INPUT: "false"
+  SLEEP_SECONDS: "0"
+
+envs:
+  dev:
+    config: ../spark_test/config.dev.json
+  prod:
+    config: ../spark_test/config.prod.json
