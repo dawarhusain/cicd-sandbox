@@ -174,11 +174,20 @@ resource "aws_iam_role_policy" "read_script" {
   role = aws_iam_role.job.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = "s3:GetObject"
-      Resource = ["arn:aws:s3:::${var.bucket}/${var.s3_prefix}/*", "arn:aws:s3:::${var.bucket}/libs/*"]
-    }]
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = ["arn:aws:s3:::${var.bucket}/${var.s3_prefix}/*", "arn:aws:s3:::${var.bucket}/libs/*"]
+      },
+      {
+        # Listing is needed to read a prefix (Spark input, bookmarks). Only under the job's own prefix.
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = "arn:aws:s3:::${var.bucket}"
+        Condition = { StringLike = { "s3:prefix" = ["${var.s3_prefix}/*", "${var.s3_prefix}/"] } }
+      },
+    ]
   })
 }
 
