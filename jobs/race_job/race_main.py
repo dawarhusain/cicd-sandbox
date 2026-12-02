@@ -2,7 +2,7 @@ import json
 import sys
 import time
 
-SCRIPT_VERSION = "script v3"
+SCRIPT_VERSION = "script v4"
 
 
 def parse_args(argv):
