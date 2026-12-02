@@ -1,6 +1,6 @@
 # CI/CD POC: Glue + Lambda with GitHub Actions, Terraform and CodePipeline
 
-Handover document for the proof of concept. Sandbox account 868054944287, region ap-south-1, repo `dawarhusain/cicd-sandbox`, PRs #1 to #20. Everything below was seen working in the sandbox unless marked **not verified** or **not built**.
+Handover document for the proof of concept. Sandbox account 868054944287, region ap-south-1, repo `dawarhusain/cicd-sandbox`, PRs #1 to #24. Everything below was seen working in the sandbox unless marked **not verified** or **not built**.
 
 ## 1. What was built
 
@@ -18,7 +18,7 @@ flowchart LR
 
 - The PR side never holds write access. It assumes `cicd-sandbox-gh-plan` (ReadOnlyAccess) through GitHub OIDC; no AWS keys are stored in GitHub. The PR plan runs with `-lock=false` so it never writes the lock file.
 - The deploy side has three CodeBuild projects and three roles: `apply-dev` can only change dev, `apply-prod` only prod, `plan-prod` is read-only.
-- Bootstrap (`infra/bootstrap/`) is applied by hand from a laptop with local state: budget, state and artifact buckets, OIDC provider, roles, CodeBuild projects, CodeConnections, pipeline. Everything in `infra/envs/*` deploys only through the pipeline after merge.
+- Bootstrap (`infra/bootstrap/`) is applied by hand from a laptop, state in S3 at `bootstrap/terraform.tfstate` (the apply roles can only write `dev/*` and `prod/*`): budget, state and artifact buckets, OIDC provider, roles, CodeBuild projects, CodeConnections, pipeline. Everything in `infra/envs/*` deploys only through the pipeline after merge.
 
 ### Repo layout
 
@@ -209,6 +209,20 @@ Lambda already has this property without extra work:
 - Cleanup is the only coordination job left, on a schedule that fits the size: delete files under a prefix that no job points to now AND that are older than N days, or keep the last N versions per prefix. Never delete what a job points to. A plain S3 lifecycle rule is not enough because it counts age from upload, so an unchanged file still in use would expire.
 - Side effect to know: Terraform no longer tracks per-job S3 objects, so it will not notice a file deleted or overwritten outside Terraform. **Not built:** restrict bucket writes to the apply roles and turn on bucket versioning.
 
+## 5.7 Review tests T1 to T5 (requested by the WATSON review, PRs #22 to #25)
+
+Spark jobs `spark_test` (glueetl, Glue 5.0, 2 x G.1X, bookmarks on, `max_retries: 1`, wheel via `--additional-python-modules`) and `spark_test_xpy` (same script, wheel via `--extra-py-files`). Glue job roles got `s3:ListBucket` limited to their own prefix (needed to read input).
+
+| Test | Result | Evidence |
+|---|---|---|
+| T1 Spark bookmark survives a deploy | **pass** | Run 1 `jr_9dc56f72` processed `a.json, b.json` (script v1). PR #24 deployed dev, script path changed to `glue/spark_test/8bf295ef.../`. Added `c.json`. Run 2 `jr_603a2d81` printed script v2 and processed only `c.json`. The bookmark is keyed on job name + `transformation_ctx`, not the script path. |
+| T2 Spark wheel from S3 | **both options work** | `--additional-python-modules` pip-installs into `/home/hadoop/.local/lib/python3.11/site-packages/dt_common`; `--extra-py-files` imports from `.../extra-py-files/dt_common-0.1.0-py3-none-any.whl/dt_common`. (Python shell: only `--extra-py-files`.) |
+| T3 Spark run + retry during a deploy | **pass** | Race run `jr_dfc4bbc3` started 14:33:02 UTC, dev deploy finished 14:34:15 with attempt 0 running. Attempt 0 and `_attempt_1` (started after deploy) both printed script v1, config v1, lib 0.1.0; the next normal run got v2, v2, 0.2.0. |
+| T4 release wheels reproducible in CI | **pass** | Two separate CodeBuild builds (Python 3.11, `setuptools==75.3.0` pinned in `build-system`) gave byte-identical wheels (sha256 `d37f8ebb...`), equal to the committed release. Wheels stay in git; PR check `scripts/check_release_wheels.sh` rebuilds the current version and fails if any file differs from the committed release (PR #23). |
+| T5 bootstrap state in S3 | **pass** | `terraform init -migrate-state` moved it to `bootstrap/terraform.tfstate` (own key, locking via `use_lockfile`); `terraform plan` showed no changes. The read-only PR role can read it (no secrets in it; budget email only). |
+
+Extra finding: right after a retry FAILED, `StartJobRun` returned `ConcurrentRunsExceededException` for about a minute (default max concurrent runs is 1). A scheduled trigger firing in that window would be refused.
+
 ## 6. Terraform apply is not transactional
 
 - Each resource is a separate API call. If one fails, earlier ones stay applied and nothing rolls back.
@@ -281,7 +295,7 @@ Tested with real calls as the real role, by starting the `cicd-sandbox-apply-dev
 
 ## 11. Not verified
 
-- Spark runtime: `--additional-python-modules` from S3, connection networking.
+- Spark connection networking (Spark runtime, bookmarks, wheels and retries are verified in 5.7).
 - Which version an async Lambda invocation, queued during a deploy, runs on.
 - Tag conditions honoured by every Glue and Lambda action Terraform might call (only the probed actions above were tested).
 
@@ -292,5 +306,5 @@ Tested with real calls as the real role, by starting the `cicd-sandbox-apply-dev
 - Scheduled drift check.
 - Break-glass commit deploy.
 - Drop the name-form OIDC `sub`; move actions off Node 20; optional AI plan explanation on PRs.
-- `race_job` is a test harness; remove its folder before reuse.
+- `race_job`, `spark_test`, `spark_test_xpy` are test harnesses; remove their folders before reuse.
 - Teardown (exercise 6): `scripts/cleanup.sh`, then delete the GitHub token and `gh auth logout`, uninstall the AWS Connector GitHub app, remove the `practice-admin` IAM user, close the sandbox account.
