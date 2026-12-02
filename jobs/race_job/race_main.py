@@ -21,13 +21,12 @@ def read_s3_json(path):
 
 
 def main(argv):
-    from importlib.metadata import version
-
+    import dt_common
     from dt_common import banner
 
     args = parse_args(argv)
     print("RACE", SCRIPT_VERSION)
-    print("RACE lib", version("dt_common"), banner("race"))
+    print("RACE lib", banner("race"), dt_common.__file__)
     print("RACE config_path", args.get("config_path"))
     print("RACE config", read_s3_json(args["config_path"]))
     print("RACE argv", argv)
